@@ -53,9 +53,25 @@ fn die(msg: impl std::fmt::Display) -> ! {
     process::exit(1);
 }
 
+/// Pick the first non-empty entry from a colon-separated `KUBECONFIG` value.
+///
+/// Returns `None` when the value is empty or contains only empty entries, so
+/// the caller can fall back to the default location. This mirrors `kubectl`,
+/// which ignores empty path entries in `KUBECONFIG` (e.g. `""` or `:/path`)
+/// rather than treating an empty string as a file path.
+fn kubeconfig_from_env_value(value: &str) -> Option<PathBuf> {
+    value
+        .split(':')
+        .find(|entry| !entry.is_empty())
+        .map(PathBuf::from)
+}
+
 fn default_kubeconfig_path() -> PathBuf {
-    if let Ok(path) = std::env::var("KUBECONFIG") {
-        PathBuf::from(path.split(':').next().unwrap_or(&path))
+    if let Some(path) = std::env::var("KUBECONFIG")
+        .ok()
+        .and_then(|value| kubeconfig_from_env_value(&value))
+    {
+        path
     } else {
         dirs::home_dir()
             .unwrap_or_else(|| die("could not determine home directory"))
@@ -152,4 +168,40 @@ fn main() {
         .unwrap_or_else(|e| die(format!("Failed to write kubeconfig: {e}")));
 
     cliclack::outro(format!("Switched to {selected}")).ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_value_falls_back() {
+        assert_eq!(kubeconfig_from_env_value(""), None);
+    }
+
+    #[test]
+    fn only_empty_segments_falls_back() {
+        assert_eq!(kubeconfig_from_env_value("::"), None);
+    }
+
+    #[test]
+    fn single_path_is_used() {
+        assert_eq!(
+            kubeconfig_from_env_value("/home/u/.kube/config"),
+            Some(PathBuf::from("/home/u/.kube/config"))
+        );
+    }
+
+    #[test]
+    fn first_of_multiple_paths_is_used() {
+        assert_eq!(
+            kubeconfig_from_env_value("/a:/b"),
+            Some(PathBuf::from("/a"))
+        );
+    }
+
+    #[test]
+    fn leading_empty_segment_is_skipped() {
+        assert_eq!(kubeconfig_from_env_value(":/b"), Some(PathBuf::from("/b")));
+    }
 }
